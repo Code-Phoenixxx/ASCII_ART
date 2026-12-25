@@ -88,8 +88,16 @@ export function segmentPersonTwoPass(source: HTMLCanvasElement): { conf: Float32
   }
 }
 
-/** Per-pixel person confidence in [0,1] at the model internal resolution. */
-export function segmentPerson(source: HTMLCanvasElement): { conf: Float32Array; width: number; height: number } {
+/** Per-pixel person confidence plus optional multiclass detail map (hair/face/accessories). */
+export interface SegmentationOutput {
+  conf: Float32Array;
+  /** Optional 0..1 weight indicating high-detail portrait regions (face skin, hair, accessories). */
+  detail: Float32Array | null;
+  width: number;
+  height: number;
+}
+
+export function segmentPerson(source: HTMLCanvasElement): SegmentationOutput {
   if (!segmenter) throw new Error('Segmentation model is not initialized');
   const result = segmenter.segment(source as any);
   const masks = result.confidenceMasks;
@@ -100,6 +108,22 @@ export function segmentPerson(source: HTMLCanvasElement): { conf: Float32Array; 
   const bgData = bg.getAsFloat32Array();
   const conf = new Float32Array(bgData.length);
   for (let i = 0; i < conf.length; i++) conf[i] = 1 - bgData[i];
+
+  // selfie_multiclass_256x256 outputs 6 classes:
+  // 0: background, 1: hair, 2: body-skin, 3: face-skin, 4: clothes, 5: others (accessories)
+  let detail: Float32Array | null = null;
+  if (masks.length >= 6) {
+    const hair = masks[1].getAsFloat32Array();
+    const face = masks[3].getAsFloat32Array();
+    const other = masks[5].getAsFloat32Array();
+    detail = new Float32Array(bgData.length);
+    for (let i = 0; i < detail.length; i++) {
+      // Face skin gets strongest detail priority; hair and glasses/accessories get moderate boost
+      const d = face[i] * 1.0 + hair[i] * 0.65 + other[i] * 0.75;
+      detail[i] = d > 1 ? 1 : d;
+    }
+  }
+
   result.close();
-  return { conf, width: w, height: h };
+  return { conf, detail, width: w, height: h };
 }

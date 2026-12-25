@@ -1,4 +1,5 @@
 import type { AsciiResult, AsciiSettings } from '../types';
+import { buildGlyphAtlas } from './glyphAtlas';
 
 export const MONO_FONT = "'Cascadia Code','JetBrains Mono','SF Mono',Consolas,'Courier New',monospace";
 
@@ -10,23 +11,30 @@ function getWorker(): Worker {
   if (!worker) {
     worker = new Worker(new URL('./asciiWorker.ts', import.meta.url), { type: 'module' });
     worker.onmessage = (e: MessageEvent) => {
-      const { id, ok, rows, cols, rowCount, colors, error } = e.data;
+      const { id, ok, rows, cols, rowCount, colors, bgColors, error } = e.data;
       const p = pending.get(id);
       if (!p) return;
       pending.delete(id);
-      if (ok) p.resolve({ rows, cols, rowCount, colors: colors || null });
+      if (ok) p.resolve({ rows, cols, rowCount, colors: colors || null, bgColors: bgColors || null });
       else p.reject(new Error(error || 'ASCII conversion failed'));
     };
   }
   return worker;
 }
 
-export function convertToAscii(imageData: ImageData, settings: AsciiSettings, charAspect: number): Promise<AsciiResult> {
+export function convertToAscii(
+  imageData: ImageData,
+  settings: AsciiSettings,
+  charAspect: number,
+  targetBgDark: boolean,
+  detailMap: Float32Array | null = null,
+): Promise<AsciiResult> {
   const w = getWorker();
   const id = ++seq;
+  const atlas = buildGlyphAtlas(MONO_FONT);
   return new Promise((resolve, reject) => {
     pending.set(id, { resolve, reject });
-    w.postMessage({ id, imageData, settings, charAspect });
+    w.postMessage({ id, imageData, detailMap, settings, charAspect, targetBgDark, atlas });
   });
 }
 
