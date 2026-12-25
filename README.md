@@ -24,19 +24,23 @@ npm run setup:models
 1. **Input** - drag & drop / file picker (JPG, PNG, WEBP) or live webcam capture with
    camera switching. Large photos are downscaled to a 1200 px working resolution.
 2. **Person segmentation** - MediaPipe Image Segmenter (Google, Apache-2.0) runs fully
-   in the browser with a GPU delegate (WebGL) and automatic CPU fallback. The default
+   in the browser with a GPU delegate (WebGL) and automatic CPU fallback. Segmentation
+   runs in **two passes**: pass 1 finds the person, pass 2 re-segments just their
+   bounding box for several times more mask detail around hair and face. The default
    `selfie_multiclass_256x256` model separates background / hair / face skin / body skin /
    clothes, which keeps fine hair and outline detail. A lighter `selfie_segmenter` model
    is selectable as a fast alternative. Confidence masks are upscaled, thresholded
    (BG sensitivity slider), edge-feathered, and split into connected components so you
    can click to pick one person out of a group.
-3. **Preprocessing** (Web Worker) - percentile brightness normalisation over the person,
-   contrast/brightness, unsharp-mask sharpening, and local-contrast enhancement
-   (CLAHE-lite) tuned to keep eyes, nose, lips and hairline readable at character scale.
+3. **Preprocessing** (Web Worker) - percentile brightness normalisation over the person
+   (white point capped so bright skin keeps visible ink), contrast/brightness, a gentle
+   S-curve for midtone separation, unsharp-mask sharpening, and local-contrast
+   enhancement (CLAHE-lite) tuned to keep eyes, nose, lips and hairline readable.
 4. **ASCII conversion** - the isolated person is downsampled directly onto the character
    grid (alpha-aware), then mapped through a 26-level density ramp
-   `` `@#W$9876543210?!abc;:+=-,._ ` `` with a gamma-controlled ink density. Monospace
-   cell geometry is measured from the real font so portraits keep correct proportions.
+   `` `@#W$9876543210?!abc;:+=-,._ ` `` with a gamma-controlled ink density and 4x4 Bayer
+   ordered dithering for smooth halftone tones. Monospace cell geometry is measured
+   from the real font so portraits keep correct proportions.
 5. **Rendering & export** - canvas renderer (fast even at 240+ columns), monochrome or
    per-character sampled color. Export as TXT, clipboard text, PNG, or transparent PNG.
 
