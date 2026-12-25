@@ -80,6 +80,12 @@ function process(imageData: ImageData, s: AsciiSettings, charAspect: number) {
   const cF = (259 * (c + 255)) / (255 * (259 - c));
   for (let i = 0; i < n; i++) lum[i] = clamp255(cF * (lum[i] - 128) + 128 + bOff);
 
+  // 3.5) gentle S-curve: pushes midtones apart so facial features stay readable
+  for (let i = 0; i < n; i++) {
+    const u = (lum[i] - 128) / 128;
+    lum[i] = clamp255(lum[i] + 60 * u * (1 - u * u));
+  }
+
   // 4) edge-aware sharpening (unsharp mask, small radius)
   if (s.sharpness > 0) {
     const blurred = boxBlur(lum, cols, rows, 1);
@@ -101,6 +107,8 @@ function process(imageData: ImageData, s: AsciiSettings, charAspect: number) {
   const gamma = Math.max(0.25, s.density / 100);
   const outRows: string[] = new Array(rows);
   const chars = new Array<string>(cols);
+  // 4x4 Bayer ordered dither - halftone feel, kills tonal banding on faces
+  const BAYER = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
   for (let y = 0; y < rows; y++) {
     for (let x = 0; x < cols; x++) {
       const i = y * cols + x;
@@ -108,7 +116,8 @@ function process(imageData: ImageData, s: AsciiSettings, charAspect: number) {
       let v = Math.pow(clamp255(lum[i]) / 255, gamma); // 0 dark .. 1 light
       const inv = s.colored ? !s.invert : s.invert; // colored renders on dark card: bright -> dense
       if (inv) v = 1 - v;
-      let idx = Math.round(v * (L - 1));
+      const dither = BAYER[(y & 3) * 4 + (x & 3)] / 16 - 0.46875;
+      let idx = Math.round(v * (L - 1) + dither);
       if (idx < 0) idx = 0; else if (idx >= L) idx = L - 1;
       chars[x] = ramp[idx];
     }

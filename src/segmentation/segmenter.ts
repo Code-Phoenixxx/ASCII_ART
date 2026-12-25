@@ -1,6 +1,7 @@
 // MediaPipe Image Segmenter wrapper. Models and the WASM runtime are served
 // locally from /public so no cloud inference or API key is ever involved.
 import { FilesetResolver, ImageSegmenter } from '@mediapipe/tasks-vision';
+import { upscaleConfidence } from './maskUtils';
 
 export type ModelKey = 'multiclass' | 'selfie';
 export const MODEL_INFO: Record<ModelKey, { label: string; path: string }> = {
@@ -33,6 +34,58 @@ export async function initSegmenter(model: ModelKey): Promise<void> {
     activeDelegate = 'CPU';
   }
   loadedModel = model;
+}
+
+/**
+ * Two-pass segmentation. The model runs at a fixed 256px internal resolution,
+ * so pass 1 finds the person and pass 2 re-segments just their bounding box -
+ * effectively several times more mask resolution around hair and face edges.
+ * Falls back to the single-pass result if anything fails.
+ */
+export function segmentPersonTwoPass(source: HTMLCanvasElement): { conf: Float32Array; width: number; height: number } {
+  const W = source.width;
+  const H = source.height;
+  const first = segmentPerson(source);
+  const up = upscaleConfidence(first.conf, first.width, first.height, W, H);
+  let minX = W, minY = H, maxX = -1, maxY = -1;
+  for (let y = 0; y < H; y++) {
+    const row = y * W;
+    for (let x = 0; x < W; x++) {
+      if (up[row + x] > 0.35) {
+        if (x < minX) minX = x; if (x > maxX) maxX = x;
+        if (y < minY) minY = y; if (y > maxY) maxY = y;
+      }
+    }
+  }
+  if (maxX < 0) return { conf: up, width: W, height: H };
+  const padX = Math.round((maxX - minX + 1) * 0.15);
+  const padY = Math.round((maxY - minY + 1) * 0.15);
+  const rx = Math.max(0, minX - padX);
+  const ry = Math.max(0, minY - padY);
+  const rw = Math.min(W - rx, maxX - minX + 1 + padX * 2);
+  const rh = Math.min(H - ry, maxY - minY + 1 + padY * 2);
+  if (rw < 32 || rh < 32 || (rw === W && rh === H)) return { conf: up, width: W, height: H };
+  try {
+    const sub = document.createElement('canvas');
+    sub.width = rw; sub.height = rh;
+    sub.getContext('2d')!.drawImage(source, rx, ry, rw, rh, 0, 0, rw, rh);
+    const second = segmentPerson(sub);
+    const up2 = upscaleConfidence(second.conf, second.width, second.height, rw, rh);
+    const out = new Float32Array(W * H);
+    const fade = Math.max(2, Math.round(Math.min(rw, rh) * 0.04));
+    for (let y = 0; y < rh; y++) {
+      const fy = Math.min(1, Math.min(y + 1, rh - y) / fade);
+      const drow = (ry + y) * W + rx;
+      const srow = y * rw;
+      for (let x = 0; x < rw; x++) {
+        const fx = Math.min(1, Math.min(x + 1, rw - x) / fade);
+        out[drow + x] = up2[srow + x] * Math.min(fx, fy);
+      }
+    }
+    return { conf: out, width: W, height: H };
+  } catch {
+    return { conf: up, width: W, height: H };
+  }
 }
 
 /** Per-pixel person confidence in [0,1] at the model internal resolution. */

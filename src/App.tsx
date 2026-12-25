@@ -7,7 +7,7 @@ import ImageInput from './components/ImageInput';
 import { convertToAscii, measureCharAspect } from './ascii/convert';
 import { DEFAULT_RAMP } from './ascii/ramp';
 import { copyText, downloadTxt, exportPng } from './export/exporters';
-import { getDelegate, initSegmenter, segmentPerson, type ModelKey } from './segmentation/segmenter';
+import { getDelegate, initSegmenter, segmentPersonTwoPass, type ModelKey } from './segmentation/segmenter';
 import {
   alphaForSelection,
   autoEnhanceSettings,
@@ -15,7 +15,6 @@ import {
   drawOverlay,
   extractPersonImageData,
   personCrop,
-  upscaleConfidence,
   type PersonMaskData,
 } from './segmentation/maskUtils';
 import type { AsciiResult, AsciiSettings, CropRect, RenderMode, ResolutionMode } from './types';
@@ -103,10 +102,9 @@ export default function App() {
       if (runId !== runIdRef.current) return;
       setStage('segmenting');
       await new Promise((r) => setTimeout(r, 30));
-      const { conf, width, height } = segmentPerson(c);
-      const up = upscaleConfidence(conf, width, height, w, h);
-      confRef.current = up;
-      rebuildMask(up, w, h, settings.segThreshold, settings.feather, true);
+      const { conf } = segmentPersonTwoPass(c);
+      confRef.current = conf;
+      rebuildMask(conf, w, h, settings.segThreshold, settings.feather, true);
     } catch (e: any) {
       setError(segmentationError(e));
       setStage('idle');
@@ -157,6 +155,12 @@ export default function App() {
       const sel = data.persons[0].id;
       setSelectedPerson(sel);
       setCrop(personCrop(data, sel, 0.06) || { x: 0, y: 0, w, h });
+      // start every photo from a sensible tone setup
+      const canvas = procCanvasRef.current;
+      if (canvas) {
+        const sug = autoEnhanceSettings(canvas, alphaForSelection(data, sel));
+        setSettings((s) => ({ ...s, brightness: sug.brightness, contrast: sug.contrast, density: sug.density }));
+      }
     }
     setStage('idle');
   };
@@ -173,10 +177,9 @@ export default function App() {
       if (runId !== runIdRef.current) return;
       setStage('segmenting');
       await new Promise((r) => setTimeout(r, 30));
-      const { conf, width, height } = segmentPerson(c);
-      const up = upscaleConfidence(conf, width, height, c.width, c.height);
-      confRef.current = up;
-      rebuildMask(up, c.width, c.height, settings.segThreshold, settings.feather, true);
+      const { conf } = segmentPersonTwoPass(c);
+      confRef.current = conf;
+      rebuildMask(conf, c.width, c.height, settings.segThreshold, settings.feather, true);
     } catch (e: any) {
       setError(segmentationError(e));
       setStage('idle');
@@ -271,7 +274,7 @@ export default function App() {
     if (!c || !seg) return;
     const alpha = alphaForSelection(seg, selectedPerson);
     const sug = autoEnhanceSettings(c, alpha);
-    patchSettings({ brightness: sug.brightness, contrast: sug.contrast });
+    patchSettings({ brightness: sug.brightness, contrast: sug.contrast, density: sug.density });
   };
 
   const onReset = () => {

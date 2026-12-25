@@ -183,18 +183,19 @@ export function extractPersonImageData(source: HTMLCanvasElement, alpha: Float32
 }
 
 /** Percentile-based auto brightness/contrast suggestion for the person region. */
-export function autoEnhanceSettings(source: HTMLCanvasElement, alpha: Float32Array): { brightness: number; contrast: number } {
+export function autoEnhanceSettings(source: HTMLCanvasElement, alpha: Float32Array): { brightness: number; contrast: number; density: number } {
   const ctx = source.getContext('2d', { willReadFrequently: true })!;
   const img = ctx.getImageData(0, 0, source.width, source.height);
   const d = img.data;
   const hist = new Uint32Array(256);
   let count = 0;
+  let sum = 0;
   for (let i = 0; i < alpha.length; i += 2) {
     if (alpha[i] < 0.6) continue;
     const l = Math.round(0.2126 * d[i * 4] + 0.7152 * d[i * 4 + 1] + 0.0722 * d[i * 4 + 2]);
-    hist[l]++; count++;
+    hist[l]++; count++; sum += l;
   }
-  if (count < 100) return { brightness: 0, contrast: 15 };
+  if (count < 100) return { brightness: 0, contrast: 15, density: 160 };
   const p5 = percentileOf(hist, count, 0.05);
   const p95 = percentileOf(hist, count, 0.95);
   const gain = 215 / Math.max(30, p95 - p5);
@@ -202,7 +203,10 @@ export function autoEnhanceSettings(source: HTMLCanvasElement, alpha: Float32Arr
   const contrast = Math.max(-60, Math.min(90, (c255 / 255) * 100));
   const bOff = 20 - 128 - gain * (p5 - 128);
   const brightness = Math.max(-60, Math.min(60, (bOff / 127) * 100));
-  return { brightness: Math.round(brightness), contrast: Math.round(contrast) };
+  // ink density follows the photo's mean tone: bright photos need more ink
+  const mean = sum / count;
+  const density = Math.max(55, Math.min(230, Math.round(100 * Math.pow(mean / 128, 1.2))));
+  return { brightness: Math.round(brightness), contrast: Math.round(contrast), density };
 }
 
 function percentileOf(hist: Uint32Array, total: number, p: number): number {
