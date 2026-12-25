@@ -71,7 +71,7 @@ body {
 .camera-actions { display: flex; gap: 10px; margin-top: 10px; justify-content: center; align-items: center; }
 
 /* preview + crop */
-.preview-wrap { position: relative; margin-top: 14px; }
+.preview-wrap { position: relative; margin-top: 14px; overflow: hidden; border-radius: 10px; }
 .preview { width: 100%; display: block; border-radius: 10px; cursor: crosshair; }
 .crop-rect {
   position: absolute;
