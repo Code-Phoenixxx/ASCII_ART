@@ -3,22 +3,14 @@ import { useCallback, useRef, useState } from 'react';
 const ACCEPTED = ['image/jpeg', 'image/jpg', 'image/png', 'image/webp'];
 const MAX_BYTES = 40 * 1024 * 1024;
 
-const SAMPLES = [
-  { label: 'Einstein', url: '/test-assets/portrait-einstein.jpg' },
-  { label: 'Lamarr', url: '/test-assets/portrait-lamarr.jpg' },
-  { label: 'Lincoln', url: '/test-assets/portrait-lincoln.jpg' },
-  { label: 'Group', url: '/test-assets/group-solvay.jpg' },
-];
-
 interface Props {
   onFile: (file: File) => void;
-  onSample: (url: string) => void;
   hasImage: boolean;
   onRemove: () => void;
   onOpenCamera: () => void;
 }
 
-export default function ImageInput({ onFile, onSample, hasImage, onRemove, onOpenCamera }: Props) {
+export default function ImageInput({ onFile, hasImage, onRemove, onOpenCamera }: Props) {
   const inputRef = useRef<HTMLInputElement>(null);
   const [dragOver, setDragOver] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -62,12 +54,6 @@ export default function ImageInput({ onFile, onSample, hasImage, onRemove, onOpe
           <div className="dropzone-buttons">
             <button className="btn btn-primary" onClick={() => inputRef.current?.click()}>Browse image</button>
             <button className="btn" onClick={onOpenCamera}>Use camera</button>
-          </div>
-          <div className="sample-row">
-            <span className="sample-label">Or try a sample:</span>
-            {SAMPLES.map((s) => (
-              <button key={s.url} className="btn btn-small" onClick={() => onSample(s.url)}>{s.label}</button>
-            ))}
           </div>
           {error && <p className="error-text">{error}</p>}
         </div>

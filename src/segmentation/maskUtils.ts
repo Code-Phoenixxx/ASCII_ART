@@ -98,104 +98,19 @@ function labelComponents(bin: Uint8Array, w: number, h: number): { labels: Int32
   return { labels, persons };
 }
 
-/**
- * Fast O(N) grayscale guided filter (He et al.).
- * Refines an upscaled low-res probability mask `p` using the full-res photo luminance `I`
- * so hair strands, ears, and shoulder silhouettes snap cleanly to real edges.
- */
-export function guidedFilter(
-  guide: Float32Array,
-  p: Float32Array,
-  w: number,
-  h: number,
-  radius: number,
-  eps: number,
-): Float32Array {
+/** Threshold + feather the confidence field and label distinct people. */
+export function buildPersonMask(conf: Float32Array, w: number, h: number, sensitivity: number, featherPx: number): PersonMaskData {
   const n = w * h;
-  const meanI = boxBlurF(guide, w, h, radius);
-  const meanP = boxBlurF(p, w, h, radius);
-
-  const ip = new Float32Array(n);
-  const ii = new Float32Array(n);
-  for (let i = 0; i < n; i++) {
-    const g = guide[i];
-    ip[i] = g * p[i];
-    ii[i] = g * g;
-  }
-  const meanIP = boxBlurF(ip, w, h, radius);
-  const meanII = boxBlurF(ii, w, h, radius);
-
-  const a = new Float32Array(n);
-  const b = new Float32Array(n);
-  for (let i = 0; i < n; i++) {
-    const covIP = meanIP[i] - meanI[i] * meanP[i];
-    const varI = meanII[i] - meanI[i] * meanI[i];
-    const ai = covIP / (varI + eps);
-    a[i] = ai;
-    b[i] = meanP[i] - ai * meanI[i];
-  }
-  const meanA = boxBlurF(a, w, h, radius);
-  const meanB = boxBlurF(b, w, h, radius);
-
-  const out = new Float32Array(n);
-  for (let i = 0; i < n; i++) {
-    const v = meanA[i] * guide[i] + meanB[i];
-    out[i] = v < 0 ? 0 : v > 1 ? 1 : v;
-  }
-  return out;
-}
-
-/** Compute normalized [0,1] luminance field from a canvas. */
-export function canvasLuminance(source: HTMLCanvasElement): Float32Array {
-  const w = source.width;
-  const h = source.height;
-  const ctx = source.getContext('2d', { willReadFrequently: true })!;
-  const d = ctx.getImageData(0, 0, w, h).data;
-  const out = new Float32Array(w * h);
-  for (let i = 0; i < out.length; i++) {
-    out[i] = (0.2126 * d[i * 4] + 0.7152 * d[i * 4 + 1] + 0.0722 * d[i * 4 + 2]) / 255;
-  }
-  return out;
-}
-
-/** Threshold + feather the confidence field (optionally guided by photo edges) and label distinct people. */
-export function buildPersonMask(
-  conf: Float32Array,
-  w: number,
-  h: number,
-  sensitivity: number,
-  featherPx: number,
-  guideLum?: Float32Array | null,
-): PersonMaskData {
-  const n = w * h;
-  const refined = guideLum
-    ? guidedFilter(guideLum, conf, w, h, Math.max(4, Math.round(Math.min(w, h) / 140)), 0.004)
-    : conf;
   const t = 0.75 - (Math.max(0, Math.min(100, sensitivity)) / 100) * 0.5;
   const bin = new Uint8Array(n);
-  for (let i = 0; i < n; i++) bin[i] = refined[i] >= t ? 1 : 0;
+  for (let i = 0; i < n; i++) bin[i] = conf[i] >= t ? 1 : 0;
   const { labels, persons } = labelComponents(bin, w, h);
-
-  let alpha: Float32Array;
-  if (guideLum) {
-    // Keep soft edge fidelity from the guided filter while suppressing low-confidence noise
-    alpha = new Float32Array(n);
-    const lo = Math.max(0, t - 0.18);
-    const hi = Math.min(1, t + 0.18);
-    const invSpan = 1 / Math.max(0.05, hi - lo);
-    for (let i = 0; i < n; i++) {
-      const s = (refined[i] - lo) * invSpan;
-      alpha[i] = s <= 0 ? 0 : s >= 1 ? 1 : s * s * (3 - 2 * s);
-    }
-    if (featherPx > 0) alpha = boxBlurF(alpha, w, h, Math.max(1, Math.round(featherPx * 0.6)));
-  } else {
-    alpha = new Float32Array(n);
-    for (let i = 0; i < n; i++) alpha[i] = bin[i];
-    if (featherPx > 0) alpha = boxBlurF(alpha, w, h, Math.max(1, Math.round(featherPx)));
-    for (let i = 0; i < n; i++) {
-      if (labels[i] === 0 && alpha[i] < 0.05) { alpha[i] = 0; continue; }
-      alpha[i] = Math.min(1, alpha[i] * (0.65 + 0.35 * refined[i]));
-    }
+  let alpha: Float32Array = new Float32Array(n);
+  for (let i = 0; i < n; i++) alpha[i] = bin[i];
+  if (featherPx > 0) alpha = boxBlurF(alpha, w, h, Math.max(1, Math.round(featherPx)));
+  for (let i = 0; i < n; i++) {
+    if (labels[i] === 0 && alpha[i] < 0.05) { alpha[i] = 0; continue; }
+    alpha[i] = Math.min(1, alpha[i] * (0.65 + 0.35 * conf[i]));
   }
   return { alpha, labels, persons, width: w, height: h };
 }
@@ -265,16 +180,6 @@ export function extractPersonImageData(source: HTMLCanvasElement, alpha: Float32
     }
   }
   return img;
-}
-
-/** Crop the optional multiclass detail field to match `crop`. */
-export function extractDetailCrop(detail: Float32Array, fullW: number, crop: CropRect): Float32Array {
-  const out = new Float32Array(crop.w * crop.h);
-  for (let y = 0; y < crop.h; y++) {
-    const srow = (crop.y + y) * fullW + crop.x;
-    out.set(detail.subarray(srow, srow + crop.w), y * crop.w);
-  }
-  return out;
 }
 
 /** Percentile-based auto brightness/contrast suggestion for the person region. */

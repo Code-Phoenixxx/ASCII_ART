@@ -6,19 +6,15 @@ import CropEditor from './components/CropEditor';
 import ImageInput from './components/ImageInput';
 import { convertToAscii, measureCharAspect } from './ascii/convert';
 import { DEFAULT_RAMP } from './ascii/ramp';
-import { copyText, downloadTxt, exportHtml, exportPng, exportSvg } from './export/exporters';
-import { resolvePalette } from './render/renderAscii';
-import { getDelegate, initSegmenter, segmentPerson, type ModelKey } from './segmentation/segmenter';
+import { copyText, downloadTxt, exportPng } from './export/exporters';
+import { getDelegate, initSegmenter, segmentPersonTwoPass, type ModelKey } from './segmentation/segmenter';
 import {
   alphaForSelection,
   autoEnhanceSettings,
   buildPersonMask,
-  canvasLuminance,
   drawOverlay,
-  extractDetailCrop,
   extractPersonImageData,
   personCrop,
-  upscaleConfidence,
   type PersonMaskData,
 } from './segmentation/maskUtils';
 import type { AsciiResult, AsciiSettings, CropRect, RenderMode, ResolutionMode } from './types';
@@ -27,23 +23,16 @@ const MAX_PROC = 1200; // processing resolution cap (longest side)
 
 const DEFAULT_SETTINGS: AsciiSettings = {
   cols: 120,
-  style: 'shape',
   ramp: DEFAULT_RAMP,
-  dither: 'none',
   brightness: 0,
-  contrast: 15,
+  contrast: 20,
   sharpness: 35,
-  localContrast: 45,
-  density: 115,
-  edgeStrength: 45,
+  localContrast: 50,
+  density: 160,
   invert: false,
   colored: false,
-  theme: 'paper',
   segThreshold: 55,
   feather: 2,
-  edgeAwareMask: true,
-  faceBoost: true,
-  saturation: 115,
 };
 
 type Stage = 'idle' | 'model' | 'segmenting' | 'converting';
@@ -78,19 +67,15 @@ export default function App() {
 
   const procCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const confRef = useRef<Float32Array | null>(null);
-  const detailRef = useRef<Float32Array | null>(null);
-  const guideLumRef = useRef<Float32Array | null>(null);
   const previewRef = useRef<HTMLCanvasElement>(null);
   const imgURLRef = useRef<string | null>(null);
   const runIdRef = useRef(0);
-  const genIdRef = useRef(0);
 
   const busy = stage !== 'idle';
 
   // ---------- image loading ----------
   const loadImage = async (img: HTMLImageElement) => {
     const runId = ++runIdRef.current;
-    genIdRef.current++;
     setStage('model');
     setError(null);
     setNotice(null);
@@ -108,7 +93,6 @@ export default function App() {
     (ctx as any).imageSmoothingQuality = 'high';
     ctx.drawImage(img, 0, 0, w, h);
     procCanvasRef.current = c;
-    guideLumRef.current = canvasLuminance(c);
     setProcSize({ w, h });
     setHasImage(true);
 
@@ -118,12 +102,9 @@ export default function App() {
       if (runId !== runIdRef.current) return;
       setStage('segmenting');
       await new Promise((r) => setTimeout(r, 30));
-      const { conf, detail, width, height } = segmentPerson(c);
-      if (runId !== runIdRef.current) return;
-      const up = upscaleConfidence(conf, width, height, w, h);
-      confRef.current = up;
-      detailRef.current = detail ? upscaleConfidence(detail, width, height, w, h) : null;
-      rebuildMask(up, w, h, settings.segThreshold, settings.feather, settings.edgeAwareMask, true);
+      const { conf } = segmentPersonTwoPass(c);
+      confRef.current = conf;
+      rebuildMask(conf, w, h, settings.segThreshold, settings.feather, true);
     } catch (e: any) {
       setError(segmentationError(e));
       setStage('idle');
@@ -140,26 +121,12 @@ export default function App() {
     img.src = url;
   };
 
-  const loadSample = async (url: string) => {
-    try {
-      const img = new Image();
-      img.src = url;
-      await img.decode();
-      await loadImage(img);
-    } catch {
-      setError('Could not load sample image: ' + url);
-    }
-  };
-
   const removeImage = () => {
     runIdRef.current++;
-    genIdRef.current++;
     if (imgURLRef.current) URL.revokeObjectURL(imgURLRef.current);
     imgURLRef.current = null;
     procCanvasRef.current = null;
     confRef.current = null;
-    detailRef.current = null;
-    guideLumRef.current = null;
     setHasImage(false);
     setProcSize(null);
     setSeg(null);
@@ -172,16 +139,8 @@ export default function App() {
   };
 
   // ---------- segmentation mask ----------
-  const rebuildMask = (
-    conf: Float32Array,
-    w: number,
-    h: number,
-    threshold: number,
-    feather: number,
-    edgeAware: boolean,
-    autoCrop: boolean,
-  ) => {
-    const data = buildPersonMask(conf, w, h, threshold, feather, edgeAware ? guideLumRef.current : null);
+  const rebuildMask = (conf: Float32Array, w: number, h: number, threshold: number, feather: number, autoCrop: boolean) => {
+    const data = buildPersonMask(conf, w, h, threshold, feather);
     setSeg(data);
     if (data.persons.length === 0) {
       setNotice('No clear person detected. Try lowering BG sensitivity, or crop manually.');
@@ -196,6 +155,12 @@ export default function App() {
       const sel = data.persons[0].id;
       setSelectedPerson(sel);
       setCrop(personCrop(data, sel, 0.06) || { x: 0, y: 0, w, h });
+      // start every photo from a sensible tone setup
+      const canvas = procCanvasRef.current;
+      if (canvas) {
+        const sug = autoEnhanceSettings(canvas, alphaForSelection(data, sel));
+        setSettings((s) => ({ ...s, brightness: sug.brightness, contrast: sug.contrast, density: sug.density }));
+      }
     }
     setStage('idle');
   };
@@ -204,7 +169,6 @@ export default function App() {
     const c = procCanvasRef.current;
     if (!c) return;
     const runId = ++runIdRef.current;
-    genIdRef.current++;
     setStage('model');
     setError(null);
     try {
@@ -213,58 +177,42 @@ export default function App() {
       if (runId !== runIdRef.current) return;
       setStage('segmenting');
       await new Promise((r) => setTimeout(r, 30));
-      const { conf, detail, width, height } = segmentPerson(c);
-      if (runId !== runIdRef.current) return;
-      const up = upscaleConfidence(conf, width, height, c.width, c.height);
-      confRef.current = up;
-      detailRef.current = detail ? upscaleConfidence(detail, width, height, c.width, c.height) : null;
-      rebuildMask(up, c.width, c.height, settings.segThreshold, settings.feather, settings.edgeAwareMask, true);
+      const { conf } = segmentPersonTwoPass(c);
+      confRef.current = conf;
+      rebuildMask(conf, c.width, c.height, settings.segThreshold, settings.feather, true);
     } catch (e: any) {
       setError(segmentationError(e));
       setStage('idle');
     }
   };
 
-  // mask rebuild when threshold / feather / edgeAwareMask change
+  // mask rebuild when threshold / feather change
   useEffect(() => {
     if (!confRef.current || !procSize) return;
     const t = setTimeout(() => {
-      if (confRef.current && procSize) {
-        rebuildMask(confRef.current, procSize.w, procSize.h, settings.segThreshold, settings.feather, settings.edgeAwareMask, false);
-      }
-    }, 220);
+      if (confRef.current && procSize) rebuildMask(confRef.current, procSize.w, procSize.h, settings.segThreshold, settings.feather, false);
+    }, 300);
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [settings.segThreshold, settings.feather, settings.edgeAwareMask]);
+  }, [settings.segThreshold, settings.feather]);
 
-  // ---------- ASCII generation (with stale-response guard) ----------
+  // ---------- ASCII generation ----------
   const generate = () => {
     const c = procCanvasRef.current;
     if (!c || !crop || !seg) return;
-    const genId = ++genIdRef.current;
     const alpha = alphaForSelection(seg, selectedPerson);
     const idata = extractPersonImageData(c, alpha, crop);
-    const detailCrop = detailRef.current ? extractDetailCrop(detailRef.current, c.width, crop) : null;
-    const targetBgDark = resolvePalette(mode, settings.theme, settings.invert).dark;
     const s: AsciiSettings = { ...settings, colored: mode === 'color' };
     setStage('converting');
-    convertToAscii(idata, s, measureCharAspect(), targetBgDark, detailCrop)
-      .then((res) => {
-        if (genId !== genIdRef.current) return; // drop outdated worker reply
-        setResult(res);
-        setStage('idle');
-      })
-      .catch((e) => {
-        if (genId !== genIdRef.current) return;
-        setError('ASCII conversion failed: ' + (e.message || e));
-        setStage('idle');
-      });
+    convertToAscii(idata, s, measureCharAspect())
+      .then((res) => { setResult(res); setStage('idle'); })
+      .catch((e) => { setError('ASCII conversion failed: ' + (e.message || e)); setStage('idle'); });
   };
 
   // debounced auto-regenerate once a portrait exists
   useEffect(() => {
     if (!seg || !crop || !result) return;
-    const t = setTimeout(generate, 200);
+    const t = setTimeout(generate, 250);
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [settings, mode, crop, selectedPerson]);
@@ -326,7 +274,7 @@ export default function App() {
     if (!c || !seg) return;
     const alpha = alphaForSelection(seg, selectedPerson);
     const sug = autoEnhanceSettings(c, alpha);
-    patchSettings({ brightness: sug.brightness, contrast: sug.contrast });
+    patchSettings({ brightness: sug.brightness, contrast: sug.contrast, density: sug.density });
   };
 
   const onReset = () => {
@@ -377,14 +325,13 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKey);
   }, []);
 
-  const ready = !!seg && !!crop;
-  const outputBg = resolvePalette(mode, settings.theme, settings.invert).bg;
+  const ready = !!seg && !!crop && !busy;
 
   return (
     <div className="app">
       <header className="header">
         <h1>ASCII Portrait Studio</h1>
-        <p>Turn your photographs into detailed character portraits — shape-matching, contours, Braille &amp; true-color.</p>
+        <p>Turn your photographs into detailed character portraits.</p>
       </header>
 
       <main className="workspace">
@@ -394,13 +341,7 @@ export default function App() {
             {delegate && hasImage && <span className="badge">{'engine: ' + delegate.toLowerCase()}</span>}
           </div>
           {!cameraOpen && (
-            <ImageInput
-              onFile={loadFile}
-              onSample={loadSample}
-              hasImage={hasImage}
-              onRemove={removeImage}
-              onOpenCamera={() => setCameraOpen(true)}
-            />
+            <ImageInput onFile={loadFile} hasImage={hasImage} onRemove={removeImage} onOpenCamera={() => setCameraOpen(true)} />
           )}
           {cameraOpen && (
             <>
@@ -461,8 +402,8 @@ export default function App() {
           {notice && !error && <div className="notice-box"><p>{notice}</p></div>}
           {result ? (
             <>
-              <div className="ascii-scroll" style={{ background: outputBg }}>
-                <AsciiView result={result} mode={mode} fontSize={fontSize} invert={settings.invert} theme={settings.theme} />
+              <div className="ascii-scroll">
+                <AsciiView result={result} mode={mode} fontSize={fontSize} invert={settings.invert} />
               </div>
               <div className="output-actions">
                 <label className="zoom-row">
@@ -471,10 +412,8 @@ export default function App() {
                 </label>
                 <button className="btn btn-small" onClick={onCopy}>{copied ? 'Copied!' : 'Copy ASCII'}</button>
                 <button className="btn btn-small" onClick={() => downloadTxt('ascii-portrait.txt', asciiText)}>TXT</button>
-                <button className="btn btn-small" onClick={() => exportPng('ascii-portrait.png', result, mode, false, settings.invert, settings.theme)}>PNG</button>
-                <button className="btn btn-small" onClick={() => exportPng('ascii-portrait-transparent.png', result, mode, true, settings.invert, settings.theme)}>PNG (alpha)</button>
-                <button className="btn btn-small" onClick={() => exportSvg('ascii-portrait.svg', result, mode, false, settings.invert, settings.theme)}>SVG</button>
-                <button className="btn btn-small" onClick={() => exportHtml('ascii-portrait.html', result, mode, settings.invert, settings.theme)}>HTML</button>
+                <button className="btn btn-small" onClick={() => exportPng('ascii-portrait.png', result, mode, false, settings.invert)}>PNG</button>
+                <button className="btn btn-small" onClick={() => exportPng('ascii-portrait-transparent.png', result, mode, true, settings.invert)}>PNG (transparent)</button>
                 <button className="btn btn-small" onClick={() => setFullscreen(true)}>Full screen</button>
               </div>
             </>
@@ -482,7 +421,7 @@ export default function App() {
             !busy && (
               <div className="empty-state">
                 <div className="empty-icon">&#167;</div>
-                <p>{hasImage ? 'Press "Generate portrait" to render.' : 'Load a photo or pick a sample to see the ASCII portrait here.'}</p>
+                <p>{hasImage ? 'Press "Generate portrait" to render.' : 'Load a photo to see the ASCII portrait here.'}</p>
               </div>
             )
           )}
@@ -501,7 +440,7 @@ export default function App() {
         onAutoEnhance={onAutoEnhance}
         onGenerate={generate}
         onReset={onReset}
-        ready={ready}
+        ready={!!seg && !!crop}
         busy={busy}
       />
 
@@ -513,7 +452,7 @@ export default function App() {
         <div className="modal" onClick={() => setFullscreen(false)}>
           <div className="modal-body" onClick={(e) => e.stopPropagation()}>
             <button className="btn btn-small modal-close" onClick={() => setFullscreen(false)}>Close (Esc)</button>
-            <AsciiView result={result} mode={mode} fontSize={14} invert={settings.invert} theme={settings.theme} />
+            <AsciiView result={result} mode={mode} fontSize={14} invert={settings.invert} />
           </div>
         </div>
       )}
